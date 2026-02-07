@@ -1,11 +1,12 @@
 import { useState, useCallback, useEffect } from "react";
-import { Sparkles, RefreshCw, Copy, UploadCloud, FileCheck, Command, Check } from "lucide-react";
+import { Sparkles, RefreshCw, Copy, UploadCloud, FileCheck, Command, Check, Mail, PenLine } from "lucide-react";
 import { toast } from "sonner";
 import { motion, AnimatePresence } from "framer-motion";
 import { BetaPopup, type PopupTrigger } from "./BetaPopup";
-import { generateReplyWithPuterStreaming } from "@/hooks/usePuterAI";
+import { generateReplyWithPuterStreaming, composeEmailWithPuterStreaming } from "@/hooks/usePuterAI";
 
 type StyleMode = "text" | "file";
+type AppMode = "reply" | "compose";
 
 interface EmailAppProps {
   onScrollToBeta: () => void;
@@ -87,11 +88,21 @@ const TOTAL_CREDITS = 10;
 const BETA_POPUP_THRESHOLD = 8;
 
 export const EmailApp = ({ onScrollToBeta }: EmailAppProps) => {
+  // App mode: reply to email or compose from scratch (compose is default)
+  const [appMode, setAppMode] = useState<AppMode>("compose");
+
   const [styleMode, setStyleMode] = useState<StyleMode>("text");
   const [styleText, setStyleText] = useState("");
   const [uploadedFile, setUploadedFile] = useState<File | null>(null);
+
+  // Reply mode state
   const [incomingEmail, setIncomingEmail] = useState("");
   const [replyIntent, setReplyIntent] = useState("");
+
+  // Compose mode state
+  const [composeTopic, setComposeTopic] = useState("");
+  const [composeRecipient, setComposeRecipient] = useState("");
+  const [composeTone, setComposeTone] = useState<"formal" | "professional" | "casual">("professional");
   const [generatedReply, setGeneratedReply] = useState("");
   const [isGenerating, setIsGenerating] = useState(false);
   const [isTyping, setIsTyping] = useState(false);
@@ -141,16 +152,26 @@ export const EmailApp = ({ onScrollToBeta }: EmailAppProps) => {
   useEffect(() => {
     if (generatedReply) {
       setActiveStep(4);
-    } else if (replyIntent.trim()) {
-      setActiveStep(3);
-    } else if (incomingEmail.trim()) {
-      setActiveStep(3);
-    } else if (styleText.trim() || uploadedFile) {
-      setActiveStep(2);
+    } else if (appMode === "reply") {
+      // Reply mode step tracking
+      if (replyIntent.trim() || incomingEmail.trim()) {
+        setActiveStep(3);
+      } else if (styleText.trim() || uploadedFile) {
+        setActiveStep(2);
+      } else {
+        setActiveStep(1);
+      }
     } else {
-      setActiveStep(1);
+      // Compose mode step tracking
+      if (composeTopic.trim()) {
+        setActiveStep(3);
+      } else if (styleText.trim() || uploadedFile) {
+        setActiveStep(2);
+      } else {
+        setActiveStep(1);
+      }
     }
-  }, [styleText, uploadedFile, incomingEmail, replyIntent, generatedReply]);
+  }, [styleText, uploadedFile, incomingEmail, replyIntent, generatedReply, appMode, composeTopic]);
 
   const typewriterEffect = useCallback((text: string) => {
     setDisplayedText("");
@@ -178,7 +199,7 @@ export const EmailApp = ({ onScrollToBeta }: EmailAppProps) => {
     setShownPopups(prev => new Set(prev).add(trigger));
   }, [shownPopups]);
 
-  const generateReply = async (isRegenerate = false) => {
+  const generateEmail = async (isRegenerate = false) => {
     // Check if this is a free regenerate
     const isFreeRegenerate = isRegenerate && !hasUsedFreeRegenerate && generatedReply;
 
@@ -189,30 +210,51 @@ export const EmailApp = ({ onScrollToBeta }: EmailAppProps) => {
     }
 
     const hasStyle = styleText.trim() || uploadedFile;
-    if (!hasStyle || !incomingEmail.trim()) {
-      toast.error("Please provide your style samples and the email you received.");
-      return;
-    }
 
-    // Note: replyIntent is optional - AI will infer intent from email context if empty
+    // Validate inputs based on mode
+    if (appMode === "reply") {
+      if (!hasStyle || !incomingEmail.trim()) {
+        toast.error("Please provide your style samples and the email you received.");
+        return;
+      }
+    } else {
+      if (!hasStyle || !composeTopic.trim()) {
+        toast.error("Please provide your style samples and the email topic.");
+        return;
+      }
+    }
 
     setIsGenerating(true);
     setGeneratedReply("");
     setDisplayedText("");
 
     try {
-      // Use Puter AI with Claude Opus 4.5 (streaming for real-time display)
       let fullReply = "";
 
-      await generateReplyWithPuterStreaming({
-        styleEmails: styleText,
-        incomingEmail: incomingEmail,
-        replyIntent: replyIntent,
-        onChunk: (chunk) => {
-          fullReply += chunk;
-          setDisplayedText(fullReply);
-        },
-      });
+      if (appMode === "reply") {
+        // Use reply streaming for Reply mode
+        await generateReplyWithPuterStreaming({
+          styleEmails: styleText,
+          incomingEmail: incomingEmail,
+          replyIntent: replyIntent,
+          onChunk: (chunk) => {
+            fullReply += chunk;
+            setDisplayedText(fullReply);
+          },
+        });
+      } else {
+        // Use compose streaming for Compose mode
+        await composeEmailWithPuterStreaming({
+          styleEmails: styleText,
+          topic: composeTopic,
+          recipient: composeRecipient,
+          tone: composeTone,
+          onChunk: (chunk) => {
+            fullReply += chunk;
+            setDisplayedText(fullReply);
+          },
+        });
+      }
 
       setGeneratedReply(fullReply);
 
@@ -295,14 +337,14 @@ export const EmailApp = ({ onScrollToBeta }: EmailAppProps) => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
         if (!isGenerating) {
-          generateReply();
+          generateEmail();
         }
       }
     };
 
     document.addEventListener("keydown", handleKeyDown);
     return () => document.removeEventListener("keydown", handleKeyDown);
-  }, [isGenerating, styleText, incomingEmail, replyIntent]);
+  }, [isGenerating, styleText, incomingEmail, replyIntent, appMode, composeTopic]);
 
   const getStepIndicator = (step: number) => {
     if (step < activeStep) {
@@ -366,6 +408,40 @@ export const EmailApp = ({ onScrollToBeta }: EmailAppProps) => {
                 {credits}
               </motion.span>
             </div>
+          </div>
+        </div>
+
+        {/* Mode Toggle Tabs */}
+        <div className="px-5 sm:px-8 lg:px-10 pt-5 sm:pt-6">
+          <div className="flex bg-secondary rounded-lg p-1 border border-border w-fit">
+            <button
+              onClick={() => {
+                setAppMode("reply");
+                setGeneratedReply("");
+                setDisplayedText("");
+              }}
+              className={`flex items-center gap-2 px-4 py-2 rounded-md font-medium text-sm transition-all ${appMode === "reply"
+                ? "bg-card shadow-sm text-foreground"
+                : "text-muted-foreground hover:text-foreground"
+                }`}
+            >
+              <Mail className="w-4 h-4" />
+              Reply
+            </button>
+            <button
+              onClick={() => {
+                setAppMode("compose");
+                setGeneratedReply("");
+                setDisplayedText("");
+              }}
+              className={`flex items-center gap-2 px-4 py-2 rounded-md font-medium text-sm transition-all ${appMode === "compose"
+                ? "bg-card shadow-sm text-foreground"
+                : "text-muted-foreground hover:text-foreground"
+                }`}
+            >
+              <PenLine className="w-4 h-4" />
+              Compose
+            </button>
           </div>
         </div>
 
@@ -515,80 +591,179 @@ export const EmailApp = ({ onScrollToBeta }: EmailAppProps) => {
             </AnimatePresence>
           </motion.div>
 
-          {/* Step 2: Incoming Email */}
-          <motion.div
-            className="space-y-4 sm:space-y-5 relative"
-            initial={{ opacity: 0, x: -20 }}
-            animate={{ opacity: 1, x: 0 }}
-            transition={{ delay: 0.5 }}
-          >
-            <div className="flex flex-wrap justify-between items-end gap-3">
-              <label className="text-base font-bold flex items-center gap-2 sm:gap-3">
-                {getStepIndicator(2)}
-                Received Email
-                <span className="text-xs font-normal text-muted-foreground bg-secondary px-2 py-0.5 rounded-full">
-                  Required
-                </span>
-              </label>
-            </div>
-
-            {/* Demo email example */}
-            <div className="flex flex-wrap gap-2.5 sm:gap-3 items-center">
-              <span className="text-xs text-muted-foreground">Try a demo:</span>
-              <motion.button
-                onClick={() => setIncomingEmail(DEMO_INCOMING_EMAIL)}
-                whileHover={{ scale: 1.05, y: -2 }}
-                whileTap={{ scale: 0.98 }}
-                className="text-xs px-3 py-1.5 bg-secondary hover:bg-accent hover:text-accent-foreground border border-border rounded-lg font-medium transition-colors"
+          {/* Step 2 & 3: Mode-specific inputs */}
+          <AnimatePresence mode="wait">
+            {appMode === "reply" ? (
+              /* Reply Mode: Received Email + Intent */
+              <motion.div
+                key="reply-mode"
+                initial={{ opacity: 0, x: -20 }}
+                animate={{ opacity: 1, x: 0 }}
+                exit={{ opacity: 0, x: 20 }}
+                className="space-y-10 sm:space-y-12"
               >
-                Sales Inquiry
-              </motion.button>
-            </div>
+                {/* Step 2: Incoming Email */}
+                <div className="space-y-4 sm:space-y-5 relative">
+                  <div className="flex flex-wrap justify-between items-end gap-3">
+                    <label className="text-base font-bold flex items-center gap-2 sm:gap-3">
+                      {getStepIndicator(2)}
+                      Received Email
+                      <span className="text-xs font-normal text-muted-foreground bg-secondary px-2 py-0.5 rounded-full">
+                        Required
+                      </span>
+                    </label>
+                  </div>
 
-            <textarea
-              value={incomingEmail}
-              onChange={(e) => setIncomingEmail(e.target.value)}
-              className="w-full h-36 p-4 pb-8 bg-secondary border border-border rounded-lg focus:ring-2 focus:ring-accent focus:border-transparent outline-none transition-all text-base resize-none placeholder-muted-foreground shadow-inner"
-              placeholder="Paste the email you received here..."
-            />
-            <div className="absolute bottom-3 right-3 text-[11px] text-muted-foreground font-mono pointer-events-none">
-              {incomingEmail.length} chars
-            </div>
-          </motion.div>
+                  {/* Demo email example */}
+                  <div className="flex flex-wrap gap-2.5 sm:gap-3 items-center">
+                    <span className="text-xs text-muted-foreground">Try a demo:</span>
+                    <motion.button
+                      onClick={() => setIncomingEmail(DEMO_INCOMING_EMAIL)}
+                      whileHover={{ scale: 1.05, y: -2 }}
+                      whileTap={{ scale: 0.98 }}
+                      className="text-xs px-3 py-1.5 bg-secondary hover:bg-accent hover:text-accent-foreground border border-border rounded-lg font-medium transition-colors"
+                    >
+                      Sales Inquiry
+                    </motion.button>
+                  </div>
 
-          {/* Step 3: Intent */}
-          <motion.div
-            className="space-y-4 sm:space-y-5 relative"
-            initial={{ opacity: 0, x: -20 }}
-            animate={{ opacity: 1, x: 0 }}
-            transition={{ delay: 0.6 }}
-          >
-            <label className="text-base font-bold flex items-center gap-2 sm:gap-3">
-              {getStepIndicator(3)}
-              <span>What to say?</span>
-              <span className="font-normal text-muted-foreground text-xs bg-secondary px-2 py-0.5 rounded-full">
-                Optional
-              </span>
-            </label>
-            <textarea
-              value={replyIntent}
-              onChange={(e) => {
-                setReplyIntent(e.target.value);
-                // Auto-expand: reset height then set to scrollHeight
-                e.target.style.height = 'auto';
-                e.target.style.height = `${Math.max(56, e.target.scrollHeight)}px`;
-              }}
-              onFocus={(e) => {
-                // Ensure proper height on focus
-                e.target.style.height = 'auto';
-                e.target.style.height = `${Math.max(56, e.target.scrollHeight)}px`;
-              }}
-              rows={1}
-              className="w-full min-h-[56px] p-4 bg-secondary border border-border rounded-lg focus:ring-2 focus:ring-accent focus:border-transparent outline-none transition-all text-base placeholder-muted-foreground shadow-sm resize-none overflow-hidden"
-              placeholder="e.g., Say yes but I am busy until Tuesday"
-              style={{ height: '56px' }}
-            />
-          </motion.div>
+                  <textarea
+                    value={incomingEmail}
+                    onChange={(e) => setIncomingEmail(e.target.value)}
+                    className="w-full h-36 p-4 pb-8 bg-secondary border border-border rounded-lg focus:ring-2 focus:ring-accent focus:border-transparent outline-none transition-all text-base resize-none placeholder-muted-foreground shadow-inner"
+                    placeholder="Paste the email you received here..."
+                  />
+                  <div className="absolute bottom-3 right-3 text-[11px] text-muted-foreground font-mono pointer-events-none">
+                    {incomingEmail.length} chars
+                  </div>
+                </div>
+
+                {/* Step 3: Intent */}
+                <div className="space-y-4 sm:space-y-5 relative">
+                  <label className="text-base font-bold flex items-center gap-2 sm:gap-3">
+                    {getStepIndicator(3)}
+                    <span>What to say?</span>
+                    <span className="font-normal text-muted-foreground text-xs bg-secondary px-2 py-0.5 rounded-full">
+                      Optional
+                    </span>
+                  </label>
+                  <textarea
+                    value={replyIntent}
+                    onChange={(e) => {
+                      setReplyIntent(e.target.value);
+                      e.target.style.height = 'auto';
+                      e.target.style.height = `${Math.max(56, e.target.scrollHeight)}px`;
+                    }}
+                    onFocus={(e) => {
+                      e.target.style.height = 'auto';
+                      e.target.style.height = `${Math.max(56, e.target.scrollHeight)}px`;
+                    }}
+                    rows={1}
+                    className="w-full min-h-[56px] p-4 bg-secondary border border-border rounded-lg focus:ring-2 focus:ring-accent focus:border-transparent outline-none transition-all text-base placeholder-muted-foreground shadow-sm resize-none overflow-hidden"
+                    placeholder="e.g., Say yes but I am busy until Tuesday"
+                    style={{ height: '56px' }}
+                  />
+                </div>
+              </motion.div>
+            ) : (
+              /* Compose Mode: Topic + Recipient + Tone */
+              <motion.div
+                key="compose-mode"
+                initial={{ opacity: 0, x: 20 }}
+                animate={{ opacity: 1, x: 0 }}
+                exit={{ opacity: 0, x: -20 }}
+                className="space-y-10 sm:space-y-12"
+              >
+                {/* Step 2: Email Topic */}
+                <div className="space-y-4 sm:space-y-5 relative">
+                  <div className="flex flex-wrap justify-between items-end gap-3">
+                    <label className="text-base font-bold flex items-center gap-2 sm:gap-3">
+                      {getStepIndicator(2)}
+                      What's the email about?
+                      <span className="text-xs font-normal text-muted-foreground bg-secondary px-2 py-0.5 rounded-full">
+                        Required
+                      </span>
+                    </label>
+                  </div>
+
+                  {/* Example topics */}
+                  <div className="flex flex-wrap gap-2.5 sm:gap-3 items-center">
+                    <span className="text-xs text-muted-foreground">Try an example:</span>
+                    <motion.button
+                      onClick={() => setComposeTopic("Pitch my freelance web development services to a potential client")}
+                      whileHover={{ scale: 1.05, y: -2 }}
+                      whileTap={{ scale: 0.98 }}
+                      className="text-xs px-3 py-1.5 bg-secondary hover:bg-accent hover:text-accent-foreground border border-border rounded-lg font-medium transition-colors"
+                    >
+                      Service Pitch
+                    </motion.button>
+                    <motion.button
+                      onClick={() => setComposeTopic("Follow up on our meeting last week about the partnership opportunity")}
+                      whileHover={{ scale: 1.05, y: -2 }}
+                      whileTap={{ scale: 0.98 }}
+                      className="text-xs px-3 py-1.5 bg-secondary hover:bg-accent hover:text-accent-foreground border border-border rounded-lg font-medium transition-colors"
+                    >
+                      Follow-up
+                    </motion.button>
+                    <motion.button
+                      onClick={() => setComposeTopic("Introduce myself and request an informational interview about career opportunities")}
+                      whileHover={{ scale: 1.05, y: -2 }}
+                      whileTap={{ scale: 0.98 }}
+                      className="text-xs px-3 py-1.5 bg-secondary hover:bg-accent hover:text-accent-foreground border border-border rounded-lg font-medium transition-colors"
+                    >
+                      Networking
+                    </motion.button>
+                  </div>
+
+                  <textarea
+                    value={composeTopic}
+                    onChange={(e) => setComposeTopic(e.target.value)}
+                    className="w-full h-28 p-4 pb-8 bg-secondary border border-border rounded-lg focus:ring-2 focus:ring-accent focus:border-transparent outline-none transition-all text-base resize-none placeholder-muted-foreground shadow-inner"
+                    placeholder="Describe what you want to write about... e.g., Pitch my SaaS product to a potential investor"
+                  />
+                  <div className="absolute bottom-3 right-3 text-[11px] text-muted-foreground font-mono pointer-events-none">
+                    {composeTopic.length} chars
+                  </div>
+                </div>
+
+                {/* Step 3: Recipient + Tone */}
+                <div className="space-y-4 sm:space-y-5">
+                  <label className="text-base font-bold flex items-center gap-2 sm:gap-3">
+                    {getStepIndicator(3)}
+                    <span>Who are you writing to?</span>
+                    <span className="font-normal text-muted-foreground text-xs bg-secondary px-2 py-0.5 rounded-full">
+                      Optional
+                    </span>
+                  </label>
+                  <input
+                    value={composeRecipient}
+                    onChange={(e) => setComposeRecipient(e.target.value)}
+                    className="w-full p-4 bg-secondary border border-border rounded-lg focus:ring-2 focus:ring-accent focus:border-transparent outline-none transition-all text-base placeholder-muted-foreground shadow-sm"
+                    placeholder="e.g., CEO of a tech startup, HR manager, potential investor"
+                  />
+
+                  {/* Tone selector */}
+                  <div className="flex flex-wrap items-center gap-3 pt-2">
+                    <span className="text-sm text-muted-foreground">Tone:</span>
+                    <div className="flex bg-secondary rounded-lg p-1 border border-border">
+                      {(["formal", "professional", "casual"] as const).map((tone) => (
+                        <button
+                          key={tone}
+                          onClick={() => setComposeTone(tone)}
+                          className={`px-3 py-1.5 rounded-md text-xs font-medium capitalize transition-all ${composeTone === tone
+                            ? "bg-card shadow-sm text-foreground"
+                            : "text-muted-foreground hover:text-foreground"
+                            }`}
+                        >
+                          {tone}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              </motion.div>
+            )}
+          </AnimatePresence>
 
           {/* Action Button */}
           <motion.div
@@ -598,7 +773,7 @@ export const EmailApp = ({ onScrollToBeta }: EmailAppProps) => {
             transition={{ delay: 0.7 }}
           >
             <motion.button
-              onClick={() => generateReply(false)}
+              onClick={() => generateEmail(false)}
               disabled={isGenerating}
               whileHover={{ scale: 1.02, y: -2 }}
               whileTap={{ scale: 0.98 }}
@@ -643,11 +818,11 @@ export const EmailApp = ({ onScrollToBeta }: EmailAppProps) => {
                 <div className="flex justify-between items-center">
                   <label className="text-base font-bold flex items-center gap-3">
                     {getStepIndicator(4)}
-                    Your Reply
+                    {appMode === "reply" ? "Your Reply" : "Your Email"}
                   </label>
                   <div className="flex gap-2">
                     <motion.button
-                      onClick={() => generateReply(true)}
+                      onClick={() => generateEmail(true)}
                       disabled={isGenerating}
                       whileHover={{ scale: 1.05 }}
                       whileTap={{ scale: 0.95 }}
